@@ -33,6 +33,7 @@ public class AndroidApp : AvaloniaAndroidApplication<App>
     {
         Program.Startup(false, new LogcatSink("GbClient"));
         PlatformImpl.InjectExternalBackend(new AndroidPlatformImplCreator(this));
+        GalaxyBudsClient.Android.Impl.BluetoothLinkWatcher.Start();
 
         return base.CustomizeAppBuilder(builder)
             .WithInterFont()

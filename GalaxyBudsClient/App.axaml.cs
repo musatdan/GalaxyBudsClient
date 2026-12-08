@@ -1,4 +1,4 @@
-#if OSX && MACOS_SDK
+﻿#if OSX && MACOS_SDK
 using AppKit;
 #endif
 using System;
@@ -106,6 +106,7 @@ public class App : Application
         Dispatcher.UIThread.UnhandledException += OnDispatcherUnhandledException;
         /* Must subscribe before the initial connection attempt to catch its Connected event */
         MultipointPatcher.Init();
+        AutoReconnect.Init();
 
         if (BluetoothImpl.HasValidDevice)
         {

@@ -31,6 +31,10 @@ public class BluetoothService : IBluetoothService
     private CancellationTokenSource _cancelSource = new();
     private Task? _loop;
     private readonly Timer _connCheckTimer = new(2000);
+
+    /* Read, write and the connection check timer can all notice a lost connection at once -
+       make sure the Disconnected event is only reported a single time */
+    private int _connectionLostReported;
         
     public event EventHandler? RfcommConnected;
     public event EventHandler? Connecting;
@@ -62,17 +66,37 @@ public class BluetoothService : IBluetoothService
 
     private void OnConnectionCheckTimerHit(object? sender, ElapsedEventArgs e)
     {
-        if (_socket == null) 
+        if (_socket == null)
             return;
 
         if (_socket.IsConnected == false)
         {
             Log.Warning("Android.BluetoothService: Connection check timer hit. Connection not active anymore");
-            throw new BluetoothException(BluetoothException.ErrorCodes.ConnectFailed, 
-                "Connection failed. Your earbuds are either out of range or in use by the official manager app.");
+            HandleConnectionLost("Connection check failed. Your earbuds are either out of range or in use by the official manager app.");
+            return;
         }
 
         _connCheckTimer.Start();
+    }
+
+    private void HandleConnectionLost(string reason)
+    {
+        if (Interlocked.Exchange(ref _connectionLostReported, 1) != 0)
+            return;
+
+        _connCheckTimer.Stop();
+
+        try
+        {
+            _cancelSource.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            /* Service loop already stopped */
+        }
+
+        Log.Information("Android.BluetoothService: Connection lost: {Reason}", reason);
+        Disconnected?.Invoke(this, reason);
     }
 
     private void RequireBluetoothEnabled()
@@ -133,6 +157,7 @@ public class BluetoothService : IBluetoothService
         }
         catch (InvalidOperationException) {}
 
+        Interlocked.Exchange(ref _connectionLostReported, 0);
         _connCheckTimer.Start();
         
         _cancelSource = new CancellationTokenSource();
@@ -145,6 +170,8 @@ public class BluetoothService : IBluetoothService
     #region Disconnection
     public async Task DisconnectAsync()
     {
+        /* Deliberate disconnect: suppress duplicate disconnect reports from the dying service loop */
+        Interlocked.Exchange(ref _connectionLostReported, 1);
         _connCheckTimer.Stop();
         
         Log.Debug("Android.BluetoothService: Disconnecting...");
@@ -239,9 +266,9 @@ public class BluetoothService : IBluetoothService
                     catch (Exception ex) when (ex is Java.IO.IOException or IOException)
                     {
                         Log.Error(
-                            "Android.BluetoothService: BluetoothServiceLoop: Exception thrown while writing unsafe stream: {ExMessage}. Cancelled",
+                            "Android.BluetoothService: BluetoothServiceLoop: Exception thrown while reading stream: {ExMessage}. Cancelling",
                             ex.Message);
-                        Disconnected?.Invoke(this, "Connection closed. The earbuds are either out of range or in use by the official manager app.");
+                        HandleConnectionLost("Connection closed. The earbuds are either out of range or in use by the official manager app.");
                     }
 
                     if (dataAvailable)
@@ -271,9 +298,9 @@ public class BluetoothService : IBluetoothService
                         catch (Exception ex) when (ex is Java.IO.IOException or IOException)
                         {
                             Log.Error(
-                                "Android.BluetoothService: BluetoothServiceLoop: Exception thrown while writing unsafe stream: {ExMessage}. Cancelled",
+                                "Android.BluetoothService: BluetoothServiceLoop: Exception thrown while writing stream: {ExMessage}. Cancelling",
                                 ex.Message);
-                            Disconnected?.Invoke(this, "Error while sending data. Connection to the earbuds has been closed.");
+                            HandleConnectionLost("Error while sending data. Connection to the earbuds has been closed.");
                         }
                     }
                 }
